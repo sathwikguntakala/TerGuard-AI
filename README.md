@@ -1,216 +1,122 @@
-# 🛡️ TerGuard AI – Real-Time Threat Intelligence & Social Engineering Gateway
+# TerGuard AI
 
-> **High-throughput, explainable phishing and social engineering detection engine** with sub-30ms inference, token-level XAI heatmaps, and an interactive SOC analyst dashboard.
+Checks an email or message for signs of phishing, gives it a risk score from 0 to 100, and shows **which words and links** raised the score.
 
----
+![Dashboard scoring a fake Microsoft 365 email as medium risk and highlighting words such as urgent, password and verify](docs/dashboard.png)
 
-## 🏗️ Architecture
+*A built-in sample message, scored in keyword mode.*
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                     TerGuard Gateway (src/gateway.py)           │
-│   Orchestrates all layers → Composite Risk Score (0–100)        │
-├────────────────┬──────────────────┬─────────────────────────────┤
-│  NLP Inference │  URL Intelligence │  Heuristic Engine          │
-│  (DistilBERT)  │  (Entropy + IDN)  │  (Rule-based Screener)    │
-│  src/nlp/      │  src/intelligence/│  src/intelligence/         │
-│  classifier.py │  url_analyzer.py  │  heuristics.py             │
-├────────────────┴──────────────────┴─────────────────────────────┤
-│              Explainability Engine (src/nlp/explainability.py)  │
-│     Token-level saliency → Color-coded risk heatmaps           │
-├─────────────────────────────────────────────────────────────────┤
-│              SOC Dashboard (app/ui.py – Streamlit)              │
-│     Dark theme · Telemetry HUD · URL Ledger · Export            │
-└─────────────────────────────────────────────────────────────────┘
+## How it works
+
+```mermaid
+flowchart LR
+    A[Message] --> B[Text model<br/>or keywords]
+    A --> C[Link checks]
+    A --> D[Social engineering<br/>rules]
+    B -->|40%| E[Risk score<br/>0 to 100]
+    C -->|30%| E
+    D -->|30%| E
+    B --> F[Word heatmap]
+    E --> G[Level and<br/>suggested action]
 ```
 
-### Detection Layers
+| Part | What it looks for |
+|---|---|
+| Text | Phishing wording, using a DistilBERT model or a keyword list |
+| Links | Random-looking domains, look-alike characters, risky endings such as `.xyz`, and links to bare IP addresses |
+| Rules | Urgency, requests for passwords, requests for money, and people pretending to be in charge |
+| Heatmap | Removes one word at a time and measures how the score changes |
 
-| Layer | Module | Purpose |
-|-------|--------|---------|
-| **NLP Inference** | `src/nlp/classifier.py` | DistilBERT transformer with PyTorch/ONNX Runtime pipeline. Sub-30ms latency target. Falls back to keyword-based heuristic if model unavailable. |
-| **Explainability** | `src/nlp/explainability.py` | Leave-one-out perturbation + keyword boosting. Produces per-token risk attribution scores (0–1) and HTML heatmaps. |
-| **URL Analysis** | `src/intelligence/url_analyzer.py` | Shannon entropy for DGA detection, homoglyph/punycode spoofing, suspicious TLD flagging, IP-URL detection. |
-| **Heuristic Rules** | `src/intelligence/heuristics.py` | Urgency language, credential theft, financial manipulation, and authority impersonation pattern matching. |
-| **Gateway** | `src/gateway.py` | Composite scoring: NLP (40%) + URL threat (30%) + Heuristics (30%). Maps to CRITICAL/HIGH/MEDIUM/LOW/SAFE with remediation guidance. |
+| Score | Level | Suggested action |
+|---|---|---|
+| 80 and above | Critical | Block and quarantine |
+| 60 to 79 | High | Send for manual review |
+| 40 to 59 | Medium | Add a warning banner |
+| 20 to 39 | Low | Log it |
+| Below 20 | Safe | Deliver |
 
----
+You can download each result as a JSON report.
 
-## 🚀 Quick Start
+## Current status
 
-### Prerequisites
+**The text model has not been trained for phishing yet.** The default, `distilbert-base-uncased`, is a general model whose classification layer starts with random weights, so its output means nothing until it is fine-tuned. Use keyword mode (below) for now.
 
-- Python 3.10+
-- 4 GB RAM minimum (8 GB recommended for transformer model)
+This is how keyword mode does on the 18 sample messages in `src/utils/samples.py`:
 
-### Setup
+| Sample type | Medium or higher | Low | Safe |
+|---|---|---|---|
+| Malicious (9) | 4 | 1 | 4 |
+| Suspicious (3) | 1 | 0 | 2 |
+| Normal (6) | 0 | 0 | 6 |
+
+It raised no false alarms but missed about half of the attacks. The sample is small and I wrote the rules myself, so treat this as a baseline to improve on.
+
+## Run it
+
+You need Python 3.10 to 3.12.
 
 ```bash
-# Clone and enter the project
-cd "TerGuard AI"
-
-# Create virtual environment
+git clone https://github.com/sathwikguntakala/TerGuard-AI.git
+cd TerGuard-AI
 python -m venv .venv
-
-# Activate (Windows)
-.venv\Scripts\activate
-
-# Activate (Linux/macOS)
-source .venv/bin/activate
-
-# Install dependencies
+.venv\Scripts\activate          # Windows; on Mac or Linux: source .venv/bin/activate
 pip install -r requirements.txt
-
-# Copy environment config
-cp .env.example .env
 ```
 
-### Run Tests
+Turn on keyword mode by stopping the model download, then start the app:
 
 ```bash
-pytest -v
+set HF_HUB_OFFLINE=1               # Windows Command Prompt
+# $env:HF_HUB_OFFLINE=1            # Windows PowerShell
+# export HF_HUB_OFFLINE=1          # Mac or Linux
+streamlit run app/ui.py
 ```
 
-### Launch Dashboard
+The dashboard shows `fallback-heuristic` as the model name when keyword mode is on. It is easiest to read in Streamlit's dark theme.
 
-```bash
-streamlit run app/ui.py --server.port 8501 --server.headless true
-```
-
-Open [http://localhost:8501](http://localhost:8501) in your browser.
-
----
-
-## 📁 Project Structure
-
-```
-TerGuard AI/
-├── src/
-│   ├── nlp/
-│   │   ├── classifier.py          # DistilBERT + ONNX/PyTorch pipeline
-│   │   └── explainability.py      # Token saliency & attribution
-│   ├── intelligence/
-│   │   ├── url_analyzer.py        # URL entropy, homoglyphs, TLD checks
-│   │   └── heuristics.py          # Social engineering rule engine
-│   ├── utils/
-│   │   └── samples.py             # Curated test dataset
-│   └── gateway.py                 # Unified orchestrator
-├── app/
-│   └── ui.py                      # Streamlit SOC dashboard
-├── tests/
-│   ├── test_classifier.py
-│   ├── test_explainability.py
-│   ├── test_url_analyzer.py
-│   └── test_heuristics.py
-├── requirements.txt
-├── .env.example
-└── README.md
-```
-
----
-
-## 🔌 Key Interfaces
-
-### TerGuardClassifier
-
-```python
-from src.nlp.classifier import TerGuardClassifier
-
-clf = TerGuardClassifier(model_name="distilbert-base-uncased", use_onnx=False)
-result = clf.classify("Verify your account immediately!")
-# result.label → 'MALICIOUS'
-# result.confidence → 0.7
-# result.latency_ms → 12.3
-```
-
-### TokenExplainer
-
-```python
-from src.nlp.explainability import TokenExplainer
-
-explainer = TokenExplainer(classifier=clf)
-result = explainer.explain("Click here to verify your password")
-# result.html_heatmap → color-coded HTML string
-# result.top_risk_tokens → [TokenAttribution(token='verify', ...)]
-```
-
-### URLThreatAnalyzer
-
-```python
-from src.intelligence.url_analyzer import URLThreatAnalyzer
-
-analyzer = URLThreatAnalyzer()
-report = analyzer.analyze_url("http://secure-login.xyz/auth")
-# report.entropy → 3.87
-# report.suspicious_tld → True
-# report.risk_score → 0.65
-```
-
-### TerGuardGateway
+From Python:
 
 ```python
 from src.gateway import TerGuardGateway
 
-gateway = TerGuardGateway()
-result = gateway.evaluate_message("Your account is suspended. Verify at http://phish.xyz")
-# result.threat_level → 'HIGH'
-# result.composite_score → 67.5
-# result.remediation → 'Flag for manual review...'
+result = TerGuardGateway().evaluate_message("Your account is suspended. Verify at http://phish.xyz")
+print(result.threat_level, round(result.composite_score, 1))   # LOW 38.5 in keyword mode
 ```
 
----
-
-## ⚙️ Configuration
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `MODEL_NAME` | `distilbert-base-uncased` | Hugging Face model ID |
-| `INFERENCE_DEVICE` | `cpu` | `cpu` or `cuda` |
-| `ENABLE_ONNX` | `false` | Use ONNX Runtime for inference |
-| `HIGH_RISK_THRESHOLD` | `0.75` | Score threshold for CRITICAL/HIGH |
-| `SUSPICIOUS_THRESHOLD` | `0.45` | Score threshold for SUSPICIOUS |
-
----
-
-## 🧮 Composite Risk Formula
-
-$$\text{Score} = 0.40 \times \text{NLP}_{malicious} + 0.30 \times \max(\text{URL}_{risk}) + 0.30 \times \text{Heuristic}_{composite}$$
-
-**Threat Levels:**
-
-| Score Range | Level | Action |
-|-------------|-------|--------|
-| ≥ 80 | 🔴 CRITICAL | Block & quarantine immediately |
-| ≥ 60 | 🟠 HIGH | Flag for manual review |
-| ≥ 40 | 🟡 MEDIUM | Add warning banner |
-| ≥ 20 | 🟢 LOW | Log event, continue monitoring |
-| < 20 | 🔵 SAFE | Cleared for delivery |
-
----
-
-## 🧪 Testing
-
-The test suite runs completely offline with no external API dependencies:
+## Tests
 
 ```bash
-# Run all tests
-pytest -v
-
-# Run specific test module
-pytest tests/test_url_analyzer.py -v
-
-# Run with coverage
-pytest --tb=short -q
+pytest -q
 ```
 
----
+55 tests cover the classifier, heatmap, link checks and rules.
 
-## 📜 License
+## Project layout
 
-MIT License — See LICENSE file for details.
+```
+app/ui.py                        dashboard
+src/gateway.py                   combines the parts into one score
+src/nlp/classifier.py            text model and keyword mode
+src/nlp/explainability.py        word heatmap
+src/intelligence/url_analyzer.py link checks
+src/intelligence/heuristics.py   social engineering rules
+src/utils/samples.py             sample messages
+```
 
----
+## Next steps
 
-<p align="center">
-  Built with 🛡️ by TerGuard AI
-</p>
+- Fine-tune the text model on a public phishing dataset and report precision and recall.
+- Read the settings in `.env`. The example file lists them, but the code doesn't use them yet.
+- Finish ONNX support. The option exists, but the app falls back to PyTorch.
+
+## Limits
+
+This is a learning project. Don't rely on it to protect a real mailbox.
+
+## Author
+
+Made by **Sathwik Guntakala**. [GitHub](https://github.com/sathwikguntakala) · [LinkedIn](https://www.linkedin.com/in/sathwik-guntakala-226213411) · [Portfolio](https://sathwik-guntakala.netlify.app/)
+
+## License
+
+MIT
